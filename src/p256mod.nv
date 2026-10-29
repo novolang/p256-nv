@@ -131,13 +131,9 @@ pub fn sub(c: Mod, a: [Int], b: [Int]) -> [Int]
 //
 // Named `mont_mul` and not `mul`: a free function `mul` in a package makes the
 // standard library's `nn` module fail LLVM verification when a word such as
-// `InvalidParameters` pulls it in. See bugs/codegen-llvm/a-user-function-named-
-// mul-breaks-the-auto-prepended-nn-module-in-a-package-build.md in the novo repository.
-//
-// Word by word: add `a[i] * b` into an accumulator, then add the
-// multiple of `m` that clears the low limb and drop that limb. After
-// ten rounds the accumulator is below 2m, and one masked subtraction
-// brings it below m.
+// `InvalidParameters` pulls it in. The compiler filing is titled "A package
+// function named mul plus a source word that matches an nn needle fails LLVM
+// verification in nn.grad_norm".
 pub fn mont_mul(c: Mod, a: [Int], b: [Int]) -> [Int]
     var t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for i in 0..10

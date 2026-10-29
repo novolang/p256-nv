@@ -1,0 +1,90 @@
+// p256pt_tests.nv — the point arithmetic by itself: the base point, the
+// group law at its edges, and the scalar multiplication.
+//
+// The expected 2G is the doubling of the base point as every P-256
+// reference lists it (for example NIST's point multiplication test
+// values for k = 2), and was recomputed with OpenSSL before it was
+// written down.
+//
+// Run with `--isolate` for one verdict per `@test`.
+
+use std.test
+use std.list
+use p256mod
+use p256const
+use p256pt
+
+fn hex_of(b: [u8]) -> Str
+    var out = ""
+    for x in b
+        let v = x as Int
+        out = out + digit(v / 16) + digit(v % 16)
+    out
+
+fn digit(v: Int) -> Str
+    if v < 10
+        str.from_int(v)
+    else
+        list.get(["a", "b", "c", "d", "e", "f"], v - 10)
+
+fn x_hex(fp: Mod, p: Point) -> Str
+    hex_of(p256mod.to_be(p256pt.affine_x(fp, p)))
+
+fn y_hex(fp: Mod, p: Point) -> Str
+    hex_of(p256mod.to_be(p256pt.affine_y(fp, p)))
+
+fn limbs_of(n: Int) -> [Int]
+    var l = p256mod.zero()
+    l[0] = n
+    l
+
+@test
+fn test_the_base_point_and_the_curve_equation() [io]
+    let fp = p256const.prime()
+    let g = p256pt.base(fp)
+    test.case("G is on the curve, in plain limbs")
+    test.assert_eq(p256pt.on_curve(fp, p256const.curve_b(), p256const.base_x(), p256const.base_y()), 1)
+    test.assert_eq_str(x_hex(fp, g), "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")
+    test.assert_eq_str(y_hex(fp, g), "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+    test.case("G with y + 1 is not")
+    var y1 = list.clone(p256const.base_y())
+    y1[0] = y1[0] + 1
+    test.assert_eq(p256pt.on_curve(fp, p256const.curve_b(), p256const.base_x(), y1), 0)
+    test.case("a coordinate at or above p is refused even when the residue is on the curve")
+    var x_big = p256mod.sub_raw(p256const.base_x(), p256mod.sub_raw(p256mod.zero(), fp.m))
+    test.assert_eq(p256pt.on_curve(fp, p256const.curve_b(), x_big, p256const.base_y()), 0)
+
+@test
+fn test_doubling_adding_and_the_identity() [io]
+    let fp = p256const.prime()
+    let b = p256mod.to_mont(fp, p256const.curve_b())
+    let g = p256pt.base(fp)
+    let two_g_x = "7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978"
+    let two_g_y = "07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1"
+    test.case("2G by doubling, by adding G to itself, and by the scalar 2")
+    let d = p256pt.double(fp, b, g)
+    test.assert_eq_str(x_hex(fp, d), two_g_x)
+    test.assert_eq_str(y_hex(fp, d), two_g_y)
+    let a = p256pt.add(fp, b, g, g)
+    test.assert_eq_str(x_hex(fp, a), two_g_x)
+    let m = p256pt.scalar_mul(fp, b, limbs_of(2), g)
+    test.assert_eq_str(y_hex(fp, m), two_g_y)
+    test.case("the identity: infinity + G = G, infinity doubled is infinity")
+    let inf = p256pt.infinity(fp)
+    test.assert_eq(p256pt.is_infinity(inf), 1)
+    test.assert_eq(p256pt.is_infinity(g), 0)
+    test.assert_eq_str(x_hex(fp, p256pt.add(fp, b, inf, g)), x_hex(fp, g))
+    test.assert_eq(p256pt.is_infinity(p256pt.double(fp, b, inf)), 1)
+    test.case("scalar 0 is infinity and scalar 1 is G")
+    test.assert_eq(p256pt.is_infinity(p256pt.scalar_mul(fp, b, p256mod.zero(), g)), 1)
+    test.assert_eq_str(x_hex(fp, p256pt.scalar_mul(fp, b, limbs_of(1), g)), x_hex(fp, g))
+    test.case("G + (n-1)G is infinity: a point added to its negative")
+    let n = p256const.order()
+    let n_minus_1 = p256mod.sub_raw(n.m, limbs_of(1))
+    let neg_g = p256pt.scalar_mul(fp, b, n_minus_1, g)
+    test.assert_eq(p256pt.is_infinity(p256pt.add(fp, b, g, neg_g)), 1)
+    test.case("nG is infinity")
+    test.assert_eq(p256pt.is_infinity(p256pt.scalar_mul(fp, b, n.m, g)), 1)
+    test.case("from_affine reads the same point as base")
+    let g2 = p256pt.from_affine(fp, p256const.base_x(), p256const.base_y())
+    test.assert_eq_str(x_hex(fp, g2), x_hex(fp, g))
