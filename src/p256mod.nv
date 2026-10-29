@@ -129,11 +129,16 @@ pub fn sub(c: Mod, a: [Int], b: [Int]) -> [Int]
 
 // The Montgomery product `a * b / R mod m`, for `a` and `b` below `m`.
 //
+// Named `mont_mul` and not `mul`: a free function `mul` in a package makes the
+// standard library's `nn` module fail LLVM verification when a word such as
+// `InvalidParameters` pulls it in. See bugs/codegen-llvm/a-user-function-named-
+// mul-breaks-the-auto-prepended-nn-module-in-a-package-build.md in the novo repository.
+//
 // Word by word: add `a[i] * b` into an accumulator, then add the
 // multiple of `m` that clears the low limb and drop that limb. After
 // ten rounds the accumulator is below 2m, and one masked subtraction
 // brings it below m.
-pub fn mul(c: Mod, a: [Int], b: [Int]) -> [Int]
+pub fn mont_mul(c: Mod, a: [Int], b: [Int]) -> [Int]
     var t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for i in 0..10
         let ai = a[i]
@@ -166,20 +171,20 @@ pub fn mul(c: Mod, a: [Int], b: [Int]) -> [Int]
 
 // A number below `m` carried into Montgomery form.
 pub fn to_mont(c: Mod, a: [Int]) -> [Int]
-    mul(c, a, c.r2)
+    mont_mul(c, a, c.r2)
 
 // A Montgomery-form number carried back to plain limbs.
 pub fn from_mont(c: Mod, a: [Int]) -> [Int]
-    mul(c, a, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    mont_mul(c, a, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 
 // `a^-1`, in Montgomery form, by `a^(m-2)`. The inverse of zero is zero.
 pub fn inv(c: Mod, a: [Int]) -> [Int]
     var r = list.clone(c.one)
     var bit = 279
     while bit >= 0
-        r = mul(c, r, r)
+        r = mont_mul(c, r, r)
         if ((c.exp[bit / 28] >>> (bit % 28)) & 1) == 1
-            r = mul(c, r, a)
+            r = mont_mul(c, r, a)
         bit = bit - 1
     r
 

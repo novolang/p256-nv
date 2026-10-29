@@ -294,8 +294,8 @@ pub fn ecdsa_sign(secret: SecretKey, digest: [u8]) -> Result<[u8], KeyError>
                 let rm = p256mod.to_mont(fn_, r)
                 let em = p256mod.to_mont(fn_, e)
                 let dm = p256mod.to_mont(fn_, d)
-                let inner = p256mod.add(fn_, em, p256mod.mul(fn_, rm, dm))
-                let s = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.inv(fn_, km), inner))
+                let inner = p256mod.add(fn_, em, p256mod.mont_mul(fn_, rm, dm))
+                let s = p256mod.from_mont(fn_, p256mod.mont_mul(fn_, p256mod.inv(fn_, km), inner))
                 if 1 - p256mod.is_zero(r) == 1 and 1 - p256mod.is_zero(s) == 1
                     out = list.concat(p256mod.to_be(r), p256mod.to_be(s))
                     done = true
@@ -339,8 +339,8 @@ pub fn ecdsa_verify(key: PublicKey, digest: [u8], signature: [u8]) -> Result<Boo
                 else
                     let e = p256mod.reduce_once(fn_, p256mod.from_be(digest))
                     let w = p256mod.inv(fn_, p256mod.to_mont(fn_, s))
-                    let u1 = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.to_mont(fn_, e), w))
-                    let u2 = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.to_mont(fn_, r), w))
+                    let u1 = p256mod.from_mont(fn_, p256mod.mont_mul(fn_, p256mod.to_mont(fn_, e), w))
+                    let u2 = p256mod.from_mont(fn_, p256mod.mont_mul(fn_, p256mod.to_mont(fn_, r), w))
                     let q = p256pt.from_affine(fp, p256mod.from_be(key.x), p256mod.from_be(key.y))
                     let sum = p256pt.add(fp, b,
                         p256pt.scalar_mul(fp, b, u1, p256pt.base(fp)),

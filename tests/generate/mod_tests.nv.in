@@ -54,7 +54,7 @@ fn check(c: Mod, t: [Str])
         let bm = p256mod.to_mont(c, b)
         test.assert_eq_str(plain(c, p256mod.add(c, am, bm)), t[6 * r + 2])
         test.assert_eq_str(plain(c, p256mod.sub(c, am, bm)), t[6 * r + 3])
-        test.assert_eq_str(plain(c, p256mod.mul(c, am, bm)), t[6 * r + 4])
+        test.assert_eq_str(plain(c, p256mod.mont_mul(c, am, bm)), t[6 * r + 4])
         test.assert_eq_str(plain(c, p256mod.inv(c, am)), t[6 * r + 5])
         test.assert_eq_str(hex_of(p256mod.to_be(a)), t[6 * r])
 
