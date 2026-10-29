@@ -1,0 +1,170 @@
+// p256pt.nv — points of the curve y^2 = x^3 - 3x + b over GF(p), and
+// the scalar multiplication the public module is written with.
+//
+// A point is held in homogeneous projective coordinates `(X : Y : Z)`
+// with `x = X/Z` and `y = Y/Z`, every coordinate in Montgomery form.
+// The point at infinity is `(0 : 1 : 0)`.
+//
+// Addition and doubling are the complete formulas of Renes, Costello
+// and Batina, "Complete addition formulas for prime order elliptic
+// curves" (Eurocrypt 2016), algorithms 4 and 6, for a = -3. They are
+// correct for every pair of points, doubling, the identity and a point
+// added to its negative included, so no case is branched on. The
+// scalar multiplication runs the same doubling and addition for each of
+// 256 bits and picks the result with a mask, so its work does not
+// depend on the scalar.
+
+use std.list
+use p256mod
+use p256const
+
+// A point in projective coordinates, every coordinate in Montgomery
+// form modulo p.
+pub struct Point
+    x: [Int]
+    y: [Int]
+    z: [Int]
+
+// The point at infinity.
+pub fn infinity(fp: Mod) -> Point
+    Point { x: p256mod.zero(), y: list.clone(fp.one), z: p256mod.zero() }
+
+// The affine point `(x, y)` from plain limbs below p.
+pub fn from_affine(fp: Mod, x: [Int], y: [Int]) -> Point
+    Point { x: p256mod.to_mont(fp, x), y: p256mod.to_mont(fp, y), z: list.clone(fp.one) }
+
+// The base point G.
+pub fn base(fp: Mod) -> Point
+    from_affine(fp, p256const.base_x(), p256const.base_y())
+
+// `p + q`, algorithm 4 of the paper, with `b3 = b` in Montgomery form.
+pub fn add(fp: Mod, b: [Int], p: Point, q: Point) -> Point
+    let t0 = p256mod.mul(fp, p.x, q.x)
+    let t1 = p256mod.mul(fp, p.y, q.y)
+    var t2 = p256mod.mul(fp, p.z, q.z)
+    var t3 = p256mod.add(fp, p.x, p.y)
+    var t4 = p256mod.add(fp, q.x, q.y)
+    t3 = p256mod.mul(fp, t3, t4)
+    t4 = p256mod.add(fp, t0, t1)
+    t3 = p256mod.sub(fp, t3, t4)
+    t4 = p256mod.add(fp, p.y, p.z)
+    var x3 = p256mod.add(fp, q.y, q.z)
+    t4 = p256mod.mul(fp, t4, x3)
+    x3 = p256mod.add(fp, t1, t2)
+    t4 = p256mod.sub(fp, t4, x3)
+    x3 = p256mod.add(fp, p.x, p.z)
+    var y3 = p256mod.add(fp, q.x, q.z)
+    x3 = p256mod.mul(fp, x3, y3)
+    y3 = p256mod.add(fp, t0, t2)
+    y3 = p256mod.sub(fp, x3, y3)
+    var z3 = p256mod.mul(fp, b, t2)
+    x3 = p256mod.sub(fp, y3, z3)
+    z3 = p256mod.add(fp, x3, x3)
+    x3 = p256mod.add(fp, x3, z3)
+    z3 = p256mod.sub(fp, t1, x3)
+    x3 = p256mod.add(fp, t1, x3)
+    y3 = p256mod.mul(fp, b, y3)
+    var u1 = p256mod.add(fp, t2, t2)
+    t2 = p256mod.add(fp, u1, t2)
+    y3 = p256mod.sub(fp, y3, t2)
+    y3 = p256mod.sub(fp, y3, t0)
+    u1 = p256mod.add(fp, y3, y3)
+    y3 = p256mod.add(fp, u1, y3)
+    u1 = p256mod.add(fp, t0, t0)
+    var u0 = p256mod.add(fp, u1, t0)
+    u0 = p256mod.sub(fp, u0, t2)
+    u1 = p256mod.mul(fp, t4, y3)
+    t2 = p256mod.mul(fp, u0, y3)
+    y3 = p256mod.mul(fp, x3, z3)
+    y3 = p256mod.add(fp, y3, t2)
+    x3 = p256mod.mul(fp, t3, x3)
+    x3 = p256mod.sub(fp, x3, u1)
+    z3 = p256mod.mul(fp, t4, z3)
+    u1 = p256mod.mul(fp, t3, u0)
+    z3 = p256mod.add(fp, z3, u1)
+    Point { x: x3, y: y3, z: z3 }
+
+// `2p`, algorithm 6 of the paper.
+pub fn double(fp: Mod, b: [Int], p: Point) -> Point
+    var t0 = p256mod.mul(fp, p.x, p.x)
+    let t1 = p256mod.mul(fp, p.y, p.y)
+    var t2 = p256mod.mul(fp, p.z, p.z)
+    var t3 = p256mod.mul(fp, p.x, p.y)
+    t3 = p256mod.add(fp, t3, t3)
+    var z3 = p256mod.mul(fp, p.x, p.z)
+    z3 = p256mod.add(fp, z3, z3)
+    var y3 = p256mod.mul(fp, b, t2)
+    y3 = p256mod.sub(fp, y3, z3)
+    var x3 = p256mod.add(fp, y3, y3)
+    y3 = p256mod.add(fp, x3, y3)
+    x3 = p256mod.sub(fp, t1, y3)
+    y3 = p256mod.add(fp, t1, y3)
+    y3 = p256mod.mul(fp, x3, y3)
+    x3 = p256mod.mul(fp, x3, t3)
+    t3 = p256mod.add(fp, t2, t2)
+    t2 = p256mod.add(fp, t2, t3)
+    z3 = p256mod.mul(fp, b, z3)
+    z3 = p256mod.sub(fp, z3, t2)
+    z3 = p256mod.sub(fp, z3, t0)
+    t3 = p256mod.add(fp, z3, z3)
+    z3 = p256mod.add(fp, z3, t3)
+    t3 = p256mod.add(fp, t0, t0)
+    t0 = p256mod.add(fp, t3, t0)
+    t0 = p256mod.sub(fp, t0, t2)
+    t0 = p256mod.mul(fp, t0, z3)
+    y3 = p256mod.add(fp, y3, t0)
+    t0 = p256mod.mul(fp, p.y, p.z)
+    t0 = p256mod.add(fp, t0, t0)
+    z3 = p256mod.mul(fp, t0, z3)
+    x3 = p256mod.sub(fp, x3, z3)
+    z3 = p256mod.mul(fp, t0, t1)
+    z3 = p256mod.add(fp, z3, z3)
+    z3 = p256mod.add(fp, z3, z3)
+    Point { x: x3, y: y3, z: z3 }
+
+// The point of `p` and `q` chosen by `bit`: `p` for 1, `q` for 0.
+fn pick(bit: Int, p: Point, q: Point) -> Point
+    Point { x: p256mod.select(bit, p.x, q.x),
+            y: p256mod.select(bit, p.y, q.y),
+            z: p256mod.select(bit, p.z, q.z) }
+
+// `k * p` for a scalar `k` of at most 256 bits, as plain limbs.
+//
+// 256 rounds of one doubling and one addition, the sum kept when the
+// bit of `k` is set. `k` is not reduced, and zero gives the point at
+// infinity.
+pub fn scalar_mul(fp: Mod, b: [Int], k: [Int], p: Point) -> Point
+    var acc = infinity(fp)
+    var bit = 255
+    while bit >= 0
+        acc = double(fp, b, acc)
+        let sum = add(fp, b, acc, p)
+        acc = pick((k[bit / 28] >>> (bit % 28)) & 1, sum, acc)
+        bit = bit - 1
+    acc
+
+// 1 when `p` is the point at infinity.
+pub fn is_infinity(p: Point) -> Int
+    p256mod.is_zero(p.z)
+
+// The plain affine x coordinate of a point that is not at infinity.
+pub fn affine_x(fp: Mod, p: Point) -> [Int]
+    p256mod.from_mont(fp, p256mod.mul(fp, p.x, p256mod.inv(fp, p.z)))
+
+// The plain affine y coordinate of a point that is not at infinity.
+pub fn affine_y(fp: Mod, p: Point) -> [Int]
+    p256mod.from_mont(fp, p256mod.mul(fp, p.y, p256mod.inv(fp, p.z)))
+
+// 1 when the plain affine `(x, y)` satisfies `y^2 = x^3 - 3x + b` with
+// both coordinates below p.
+pub fn on_curve(fp: Mod, b: [Int], x: [Int], y: [Int]) -> Int
+    let below = p256mod.less(x, fp.m) & p256mod.less(y, fp.m)
+    let xm = p256mod.to_mont(fp, x)
+    let ym = p256mod.to_mont(fp, y)
+    let bm = p256mod.to_mont(fp, b)
+    let y2 = p256mod.mul(fp, ym, ym)
+    let x2 = p256mod.mul(fp, xm, xm)
+    let x3 = p256mod.mul(fp, x2, xm)
+    let three_x = p256mod.add(fp, p256mod.add(fp, xm, xm), xm)
+    let rhs = p256mod.add(fp, p256mod.sub(fp, x3, three_x), bm)
+    below & p256mod.equal(y2, rhs)

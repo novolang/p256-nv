@@ -4,6 +4,41 @@ Every published version, newest first. This file is on the publish
 allow-list, so it travels with the package: it is the only thing a
 consumer deciding whether to upgrade can read.
 
+## 0.1.0 — 2026-10-29
+
+Bodies for the whole interface, and ECDSA. `stability = "experimental"`
+and the toolchain floor is `novo >= 0.22.0`.
+
+### Added
+
+- `secret_key_from_bytes`, `public_key_from_bytes`, `public_key_bytes`,
+  `secret_key_bytes`, `key_pair_from_secret`, `key_pair_from_random`,
+  `validate`, `ecdh` and `KeyError.message`, after FIPS 186-4 D.1.2.3.
+  The point arithmetic is the complete projective formulas of Renes,
+  Costello and Batina (Eurocrypt 2016, algorithms 4 and 6) over
+  Montgomery multiplication on ten 28-bit limbs; the scalar
+  multiplication does the same work for every scalar.
+- **`ecdsa_sign` and `ecdsa_verify`**, new: ECDSA over a 32-byte digest
+  with the nonce of RFC 6979 (HMAC-SHA-256), signatures as the 64-byte
+  `r || s` that JWS ES256 uses. `DIGEST_BYTES` and `SIGNATURE_BYTES` are
+  the two new constants. This adds the `crypto-nv` dependency, for the
+  HMAC. The 0.0.2 README said there was no ECDSA; jwt-nv's ES256 needs
+  it and nothing else on the grid has it.
+- `src/p256mod.nv`, `src/p256pt.nv` and `src/p256const.nv`: the
+  arithmetic and the curve's numbers. Not part of the interface.
+- Tests against OpenSSL, RFC 6979 appendix A.2.5 and Python integers,
+  with the generators in `tests/generate/`.
+
+### Changed
+
+- `key_pair_from_random` uses the first 32 bytes as the candidate scalar
+  and refuses one outside `1 ..= n-1`; the 0.0.2 comment said the bytes
+  were reduced. Fewer than 32 bytes is `BadLength`.
+- `(0, 0)` is read as the encoding of the point at infinity, and
+  `validate` answers `PointAtInfinity` for it.
+- The embedded probe is removed: byte lists are outside the embedded
+  tier.
+
 ## 0.0.2 — 2026-09-10
 
 - **Toolchain floor is 0.8.9**: the bodies and signatures use what 0.8.9 added (`todo()`, a bound effect parameter, the four layers), and the manifest says so instead of letting an older toolchain fail on an undefined function.  No signature changed.

@@ -1,0 +1,190 @@
+// p256_api_tests.nv — what the constructors refuse, what they copy,
+// what an error says, and the corners of ECDSA that no table reaches.
+//
+// Run with `--isolate` for one verdict per `@test`.
+
+use std.test
+use std.list
+use p256
+
+fn nibble(c: Int) -> Int
+    if c >= 48 and c <= 57
+        c - 48
+    else if c >= 97 and c <= 102
+        c - 97 + 10
+    else
+        0
+
+fn hx(s: Str) -> [u8]
+    var out: [u8] = []
+    for i in 0..str.len(s) / 2
+        let hi = nibble(str.byte_at_or(s, i * 2, 0))
+        let lo = nibble(str.byte_at_or(s, i * 2 + 1, 0))
+        out = list.append(out, [(hi * 16 + lo) as u8])
+    out
+
+fn digit(v: Int) -> Str
+    if v < 10
+        str.from_int(v)
+    else
+        list.get(["a", "b", "c", "d", "e", "f"], v - 10)
+
+fn hex_of(b: [u8]) -> Str
+    var out = ""
+    for x in b
+        let v = x as Int
+        out = out + digit(v / 16) + digit(v % 16)
+    out
+
+fn filled(n: Int, v: Int) -> [u8]
+    var out: [u8] = []
+    for _i in 0..n
+        list.push(out, v as u8)
+    out
+
+fn refusal_of(r: Result<SecretKey, KeyError>) -> Str
+    match r
+        Ok(_)  => "accepted"
+        Err(e) => e.message()
+
+@test
+fn test_secret_keys_in_range() [io]
+    test.case("zero, n and everything above are out of range")
+    let zero = filled(32, 0)
+    test.assert_eq_str(refusal_of(p256.secret_key_from_bytes(zero)), "p256: a private scalar must be in 1 to n-1")
+    let n = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+    test.assert_eq_str(refusal_of(p256.secret_key_from_bytes(hx(n))), "p256: a private scalar must be in 1 to n-1")
+    test.assert_eq_str(refusal_of(p256.secret_key_from_bytes(filled(32, 255))),
+        "p256: a private scalar must be in 1 to n-1")
+    test.case("n - 1 and 1 are the ends of the range")
+    test.assert_eq_str(refusal_of(p256.secret_key_from_bytes(hx("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"))),
+        "accepted")
+    test.assert_eq_str(refusal_of(p256.secret_key_from_bytes(hx("0000000000000000000000000000000000000000000000000000000000000001"))),
+        "accepted")
+    test.case("a wrong width names both numbers")
+    match p256.secret_key_from_bytes(filled(31, 1))
+        Ok(_)  => test.fail("31 bytes is not a scalar")
+        Err(e) =>
+            match e
+                BadLength(got, want) =>
+                    test.assert_eq(got, 31)
+                    test.assert_eq(want, 32)
+                _                    => test.fail("a width problem is BadLength")
+            test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 31")
+
+@test
+fn test_public_keys_widths_and_copies() [io]
+    test.case("each coordinate is width-checked")
+    match p256.public_key_from_bytes(filled(32, 1), filled(33, 1))
+        Ok(_)  => test.fail("a 33-byte y")
+        Err(e) => test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 33")
+    match p256.public_key_from_bytes(filled(2, 1), filled(32, 1))
+        Ok(_)  => test.fail("a 2-byte x")
+        Err(e) => test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 2")
+
+    test.case("the caller's lists are copied on the way in and out")
+    var x = filled(32, 3)
+    var y = filled(32, 4)
+    match p256.public_key_from_bytes(x, y)
+        Err(_) => test.fail("32 bytes each")
+        Ok(k)  =>
+            x[0] = 9 as u8
+            y[0] = 9 as u8
+            var out = p256.public_key_bytes(k)
+            test.assert_eq(list.len(out), 64)
+            test.assert_eq(out[0] as Int, 3)
+            test.assert_eq(out[32] as Int, 4)
+            out[0] = 9 as u8
+            test.assert_eq(p256.public_key_bytes(k)[0] as Int, 3)
+
+    test.case("a secret key is copied both ways")
+    var d = hx("0000000000000000000000000000000000000000000000000000000000000007")
+    match p256.secret_key_from_bytes(d)
+        Err(_) => test.fail("7 is a scalar")
+        Ok(k)  =>
+            d[31] = 9 as u8
+            var back = p256.secret_key_bytes(k)
+            test.assert_eq(back[31] as Int, 7)
+            back[31] = 9 as u8
+            test.assert_eq(p256.secret_key_bytes(k)[31] as Int, 7)
+
+@test
+fn test_key_pair_from_random() [io]
+    test.case("fewer than 32 bytes is BadLength")
+    match p256.key_pair_from_random(filled(31, 1))
+        Ok(_)  => test.fail("31 bytes")
+        Err(e) => test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 31")
+    test.case("32 bytes of zero is out of range")
+    match p256.key_pair_from_random(filled(32, 0))
+        Ok(_)  => test.fail("zero is not a scalar")
+        Err(e) => test.assert_eq_str(e.message(), "p256: a private scalar must be in 1 to n-1")
+    test.case("extra bytes are ignored: the first 32 are the scalar")
+    var long = hx("0000000000000000000000000000000000000000000000000000000000000001")
+    long = list.concat(long, filled(8, 255))
+    match p256.key_pair_from_random(long)
+        Err(_) => test.fail("a scalar of 1")
+        Ok(kp) =>
+            test.assert_eq_str(hex_of(p256.public_key_bytes(kp.public)),
+                "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+
+@test
+fn test_validate_and_the_infinity_encoding() [io]
+    test.case("(0, 0) reads as infinity and has a message")
+    match p256.public_key_from_bytes(filled(32, 0), filled(32, 0))
+        Err(_) => test.fail("widths are fine")
+        Ok(k)  =>
+            match p256.validate(k)
+                None    => test.fail("infinity is not a key")
+                Some(e) => test.assert_eq_str(e.message(), "p256: the point is at infinity")
+    test.case("an off-curve point has a message")
+    match p256.public_key_from_bytes(filled(32, 1), filled(32, 1))
+        Err(_) => test.fail("widths are fine")
+        Ok(k)  =>
+            match p256.validate(k)
+                None    => test.fail("(0x0101.., 0x0101..) is not on the curve")
+                Some(e) => test.assert_eq_str(e.message(), "p256: the point is not on the curve")
+
+fn pub_of(x: Str, y: Str) -> PublicKey
+    match p256.public_key_from_bytes(hx(x), hx(y))
+        Ok(k)  => k
+        Err(_) => core.panic.panic("32-byte coordinates")
+
+@test
+fn test_ecdsa_widths_and_refusals() [io]
+    let d = hx("1111111111111111111111111111111111111111111111111111111111111111")
+    let key = pub_of("0217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed",
+                     "194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794")
+    match p256.secret_key_from_bytes(d)
+        Err(_) => test.fail("a scalar")
+        Ok(sk) =>
+            test.case("signing a digest of the wrong width is BadLength")
+            match p256.ecdsa_sign(sk, filled(31, 0))
+                Ok(_)  => test.fail("31 bytes is not a digest")
+                Err(e) => test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 31")
+    test.case("verifying with a wrong digest or signature width is BadLength")
+    match p256.ecdsa_verify(key, filled(33, 0), filled(64, 1))
+        Ok(_)  => test.fail("33-byte digest")
+        Err(e) => test.assert_eq_str(e.message(), "p256: expected 32 bytes, got 33")
+    match p256.ecdsa_verify(key, filled(32, 0), filled(63, 1))
+        Ok(_)  => test.fail("63-byte signature")
+        Err(e) => test.assert_eq_str(e.message(), "p256: expected 64 bytes, got 63")
+    test.case("verifying under a key that is off the curve is refused, not false")
+    let bad = pub_of("0000000000000000000000000000000000000000000000000000000000000001",
+                     "0000000000000000000000000000000000000000000000000000000000000001")
+    match p256.ecdsa_verify(bad, filled(32, 0), filled(64, 1))
+        Ok(_)  => test.fail("an off-curve key")
+        Err(e) => test.assert_eq_str(e.message(), "p256: the point is not on the curve")
+
+@test
+fn test_verify_when_the_two_scalar_products_cancel() [io]
+    // d = 0x11.., r = 0x22.., and the digest is -r*d mod n, so that
+    // u1 + u2*d = 0 and u1*G + u2*Q is the point at infinity. The
+    // digest was computed with Python integers.
+    let key = pub_of("0217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed",
+                     "194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794")
+    let digest = hx("e60ded630dc2e758351e19b8f31935a63a5b6bfd758bcf79cc27fb77ec520dd1")
+    let sig = list.concat(hx("2222222222222222222222222222222222222222222222222222222222222222"), filled(32, 1))
+    test.case("the sum at infinity is a signature that does not verify")
+    match p256.ecdsa_verify(key, digest, sig)
+        Err(_)   => test.fail("the inputs are well-formed")
+        Ok(good) => test.assert(good == false)

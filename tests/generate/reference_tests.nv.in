@@ -1,0 +1,157 @@
+// p256_reference_tests.nv — P-256 against OpenSSL and RFC 6979.
+//
+// Every expected value was produced by OpenSSL (the Python
+// `cryptography` package), except the deterministic ECDSA signatures,
+// which come from an RFC 6979 transcription that the generator first
+// checks against the two signatures RFC 6979 appendix A.2.5 publishes
+// for P-256 with SHA-256 and against OpenSSL's verifier. The projective
+// formulas the package uses are the complete ones of Renes, Costello and
+// Batina; the integer reference in `tests/generate/reference.py`
+// replays them, and the generator asserts it agrees with OpenSSL's
+// public key for every scalar before it writes the scalar down.
+//
+// Tables, each a flat list of hex strings read `stride` at a time:
+//
+//   keys      scalar, x, y: nine edge scalars (1, 2, 3, n-1, n-2,
+//             2^255, 2^128, 2^32-1, (n-1)/2) and 31 random ones
+//   ecdh      scalar, peer x, peer y, shared x: 30 random pairs and the
+//             scalars 1 and n-1
+//   validate  x, y, verdict: points on the curve, a coordinate off by
+//             one, a non-canonical coordinate (x + p, y + p), (0, 0) as
+//             infinity, and values at the ends of the range
+//   sign      scalar, digest, r || s: 40 random, RFC 6979 A.2.5's two,
+//             and digests at n-1, n, n+1, 2^256-1 and zero against
+//             three scalars each
+//   verify    x, y, digest, r || s, verdict: signatures made by OpenSSL
+//             with its own random nonce, their high-s twins, a flipped
+//             bit in r, s and the digest, another key, r or s of zero or
+//             n or r + n, and r and s swapped
+//
+// Run with `--isolate` for one verdict per `@test`.
+
+use std.test
+use std.list
+use p256
+
+fn nibble(c: Int) -> Int
+    if c >= 48 and c <= 57
+        c - 48
+    else if c >= 97 and c <= 102
+        c - 97 + 10
+    else
+        0
+
+fn hx(s: Str) -> [u8]
+    var out: [u8] = []
+    for i in 0..str.len(s) / 2
+        let hi = nibble(str.byte_at_or(s, i * 2, 0))
+        let lo = nibble(str.byte_at_or(s, i * 2 + 1, 0))
+        out = list.append(out, [(hi * 16 + lo) as u8])
+    out
+
+fn digit(v: Int) -> Str
+    if v < 10
+        str.from_int(v)
+    else
+        list.get(["a", "b", "c", "d", "e", "f"], v - 10)
+
+fn hex_of(b: [u8]) -> Str
+    var out = ""
+    for x in b
+        let v = x as Int
+        out = out + digit(v / 16) + digit(v % 16)
+    out
+
+fn secret(h: Str) -> SecretKey
+    match p256.secret_key_from_bytes(hx(h))
+        Ok(k)  => k
+        Err(_) => core.panic.panic("a scalar in range was refused")
+
+fn public(x: Str, y: Str) -> PublicKey
+    match p256.public_key_from_bytes(hx(x), hx(y))
+        Ok(k)  => k
+        Err(_) => core.panic.panic("32-byte coordinates were refused")
+
+@test
+fn test_public_keys_from_scalars() [io]
+    let t = key_table()
+    let n = list.len(t) / 3
+    test.case("${n} key pairs")
+    for r in 0..n
+        match p256.key_pair_from_secret(secret(t[3 * r]))
+            Err(_) => test.fail("a scalar in range has a key pair")
+            Ok(kp) =>
+                test.assert_eq_str(hex_of(p256.public_key_bytes(kp.public)), t[3 * r + 1] + t[3 * r + 2])
+                test.assert(p256.validate(kp.public) == None)
+
+@test
+fn test_ecdh_against_openssl() [io]
+    let t = ecdh_table()
+    let n = list.len(t) / 4
+    test.case("${n} shared secrets")
+    for r in 0..n
+        match p256.ecdh(secret(t[4 * r]), public(t[4 * r + 1], t[4 * r + 2]))
+            Err(_) => test.fail("a valid peer was refused")
+            Ok(s)  => test.assert_eq_str(hex_of(s), t[4 * r + 3])
+
+@test
+fn test_validate_verdicts() [io]
+    let t = validate_table()
+    let n = list.len(t) / 3
+    test.case("${n} points")
+    for r in 0..n
+        let got = p256.validate(public(t[3 * r], t[3 * r + 1]))
+        let want = t[3 * r + 2]
+        match got
+            None => test.assert_eq_str("ok", want)
+            Some(e) =>
+                match e
+                    NotOnCurve       => test.assert_eq_str("off", want)
+                    PointAtInfinity  => test.assert_eq_str("inf", want)
+                    _                => test.fail("validate answers only the two refusals")
+
+@test
+fn test_ecdh_refuses_a_bad_peer_before_computing() [io]
+    let t = validate_table()
+    let n = list.len(t) / 3
+    test.case("every point validate refuses, ecdh refuses with the same reason")
+    for r in 0..n
+        let peer = public(t[3 * r], t[3 * r + 1])
+        match p256.ecdh(secret("0000000000000000000000000000000000000000000000000000000000000001"), peer)
+            Ok(_)  => test.assert_eq_str("ok", t[3 * r + 2])
+            Err(e) =>
+                match e
+                    NotOnCurve      => test.assert_eq_str("off", t[3 * r + 2])
+                    PointAtInfinity => test.assert_eq_str("inf", t[3 * r + 2])
+                    _               => test.fail("ecdh refuses with the validate reasons only")
+
+@test
+fn test_deterministic_signatures() [io]
+    let t = sign_table()
+    let n = list.len(t) / 3
+    test.case("${n} signatures with the RFC 6979 nonce")
+    for r in 0..n
+        match p256.ecdsa_sign(secret(t[3 * r]), hx(t[3 * r + 1]))
+            Err(_) => test.fail("a 32-byte digest is signable")
+            Ok(sig) => test.assert_eq_str(hex_of(sig), t[3 * r + 2])
+
+@test
+fn test_signatures_verify_and_openssl_signatures_verify() [io]
+    let t = sign_table()
+    let n = list.len(t) / 3
+    test.case("this package verifies its own ${n} signatures")
+    for r in 0..n
+        match p256.key_pair_from_secret(secret(t[3 * r]))
+            Err(_) => test.fail("key pair")
+            Ok(kp) =>
+                match p256.ecdsa_verify(kp.public, hx(t[3 * r + 1]), hx(t[3 * r + 2]))
+                    Err(_)  => test.fail("a valid key and widths")
+                    Ok(good) => test.assert(good)
+
+    let v = verify_table()
+    let m = list.len(v) / 5
+    test.case("${m} verdicts on signatures made elsewhere")
+    for r in 0..m
+        match p256.ecdsa_verify(public(v[5 * r], v[5 * r + 1]), hx(v[5 * r + 2]), hx(v[5 * r + 3]))
+            Err(_)   => test.fail("a valid key and widths")
+            Ok(good) => test.assert_eq_str(if good then "1" else "0", v[5 * r + 4])

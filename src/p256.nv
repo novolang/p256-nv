@@ -1,8 +1,9 @@
 // p256 — the NIST P-256 curve, as much of it as BLE pairing needs.
 //
-// Every body is a `todo()`.  The signatures and the effect rows are
-// the design, and the compiler checks them as claims; see the README
-// for the stamp and for what is deliberately absent.
+// ECDSA over the curve signs and verifies a 32-byte digest with the
+// deterministic nonce of RFC 6979; the arithmetic is in `p256mod`
+// (Montgomery form over 28-bit limbs) and `p256pt` (complete projective
+// formulas), and neither is part of the interface.
 //
 // The curve is y² = x³ - 3x + b over the prime field
 // p = 2²⁵⁶ - 2²²⁴ + 2¹⁹² + 2⁹⁶ - 1 (FIPS 186-4 D.1.2.3, also called
@@ -11,6 +12,13 @@
 // convention.  SMP puts them on the wire little-endian; that reversal
 // belongs to smp-nv, not here, because it is a property of the
 // Bluetooth PDU rather than of the curve.
+
+use std.list
+use std.bytes
+use hashing
+use p256mod
+use p256const
+use p256pt
 
 // The width of a private scalar, in bytes.
 pub const SCALAR_BYTES = 32
@@ -87,7 +95,11 @@ pub enum KeyError
 // returning `Result<_, Str>`.
 impl Error for KeyError
     fn message(self) -> Str
-        todo("p256.KeyError.message")
+        match self
+            BadLength(got, want) => "p256: expected ${want} bytes, got ${got}"
+            ScalarOutOfRange     => "p256: a private scalar must be in 1 to n-1"
+            NotOnCurve           => "p256: the point is not on the curve"
+            PointAtInfinity      => "p256: the point is at infinity"
 
 // Read a private scalar from 32 big-endian bytes.
 //
@@ -96,7 +108,16 @@ impl Error for KeyError
 // order.  This is the only way to make a `SecretKey`, so a value of
 // that type is always a usable scalar.
 pub fn secret_key_from_bytes(bytes: [u8]) -> Result<SecretKey, KeyError>
-    todo("p256.secret_key_from_bytes")
+    if list.len(bytes) != 32
+        Err(BadLength(list.len(bytes), 32))
+    else
+        let d = p256mod.from_be(bytes)
+        let nz = 1 - p256mod.is_zero(d)
+        let below = p256mod.less(d, p256const.order().m)
+        if (nz & below) == 1
+            Ok(SecretKey { d: list.clone(bytes) })
+        else
+            Err(ScalarOutOfRange)
 
 // Read a public key from its two 32-byte big-endian coordinates.
 //
@@ -106,13 +127,18 @@ pub fn secret_key_from_bytes(bytes: [u8]) -> Result<SecretKey, KeyError>
 // to know it has 64 bytes before it spends a field inversion finding
 // out the peer sent a bad point.
 pub fn public_key_from_bytes(x: [u8], y: [u8]) -> Result<PublicKey, KeyError>
-    todo("p256.public_key_from_bytes")
+    if list.len(x) != 32
+        Err(BadLength(list.len(x), 32))
+    else if list.len(y) != 32
+        Err(BadLength(list.len(y), 32))
+    else
+        Ok(PublicKey { x: list.clone(x), y: list.clone(y) })
 
 // The public key as `x ‖ y`, `PUBLIC_KEY_BYTES` big-endian bytes.
 //
 // The inverse of `public_key_from_bytes` on a well-formed key.
 pub fn public_key_bytes(key: PublicKey) -> [u8]
-    todo("p256.public_key_bytes")
+    list.concat(key.x, key.y)
 
 // The private scalar as `SCALAR_BYTES` big-endian bytes.
 //
@@ -120,7 +146,7 @@ pub fn public_key_bytes(key: PublicKey) -> [u8]
 // that hands out key material, and the reason it is on this package
 // rather than smp-nv is that the byte order is the curve's.
 pub fn secret_key_bytes(key: SecretKey) -> [u8]
-    todo("p256.secret_key_bytes")
+    list.clone(key.d)
 
 // Derive the public half of a key pair from a private scalar.
 //
@@ -130,22 +156,42 @@ pub fn secret_key_bytes(key: SecretKey) -> [u8]
 // implementation may not assume the type was built by that
 // constructor.
 pub fn key_pair_from_secret(secret: SecretKey) -> Result<KeyPair, KeyError>
-    todo("p256.key_pair_from_secret")
+    let fp = p256const.prime()
+    let b = p256mod.to_mont(fp, p256const.curve_b())
+    let g = p256pt.scalar_mul(fp, b, p256mod.from_be(secret.d), p256pt.base(fp))
+    if p256pt.is_infinity(g) == 1
+        // cov: skip — d is in 1 to n-1 and G has prime order n, so d*G is never infinity
+        Err(PointAtInfinity)
+    else
+        Ok(KeyPair {
+            public: PublicKey { x: p256mod.to_be(p256pt.affine_x(fp, g)),
+                                y: p256mod.to_be(p256pt.affine_y(fp, g)) },
+            secret: secret })
 
 // Build a key pair from random bytes the CALLER supplies.
 //
 // This package has no `[rand]` row and never will: entropy is the
 // host's, and a `core` package that reached for it could not run in
 // firmware.  Hand it at least `SCALAR_BYTES` bytes from a source you
-// trust — an nRF52's RNG peripheral, `/dev/urandom`, a DRBG — and it
-// reduces them to a scalar in `1 ..= n-1` by FIPS 186-4 B.4.2's
-// testing-candidates method.
+// trust — an nRF52's RNG peripheral, `/dev/urandom`, a DRBG.  The first
+// 32 bytes are the candidate scalar of FIPS 186-4 B.4.2, the
+// testing-candidates method: it is used as it is when it lies in
+// `1 ..= n-1` and refused otherwise.
 //
-// `ScalarOutOfRange` comes back when the bytes reduce to zero, which a
-// caller answers by supplying different bytes rather than by retrying
-// with the same ones.
+// `ScalarOutOfRange` comes back for a candidate of zero or at or above
+// n, which happens with probability about 2^-32 for uniform bytes, and a
+// caller answers it by supplying different bytes rather than by retrying
+// with the same ones.  Fewer than 32 bytes is `BadLength`.
 pub fn key_pair_from_random(random_bytes: [u8]) -> Result<KeyPair, KeyError>
-    todo("p256.key_pair_from_random")
+    if list.len(random_bytes) < 32
+        Err(BadLength(list.len(random_bytes), 32))
+    else
+        var head: [u8] = list.with_capacity(32)
+        for i in 0..32
+            list.push(head, random_bytes[i])
+        match secret_key_from_bytes(head)
+            Err(e) => Err(e)
+            Ok(sk) => key_pair_from_secret(sk)
 
 // Check that a public key is a point this curve will accept.
 //
@@ -158,7 +204,15 @@ pub fn key_pair_from_random(random_bytes: [u8]) -> Result<KeyPair, KeyError>
 // Call it on the PEER's key before `ecdh`, every time, including when
 // the peer is a device you have paired with before.
 pub fn validate(key: PublicKey) -> ?KeyError
-    todo("p256.validate")
+    let fp = p256const.prime()
+    let x = p256mod.from_be(key.x)
+    let y = p256mod.from_be(key.y)
+    if (p256mod.is_zero(x) & p256mod.is_zero(y)) == 1
+        Some(PointAtInfinity)
+    else if p256pt.on_curve(fp, p256const.curve_b(), x, y) == 1
+        None
+    else
+        Some(NotOnCurve)
 
 // The ECDH shared secret: the X coordinate of `secret · peer`.
 //
@@ -171,4 +225,137 @@ pub fn validate(key: PublicKey) -> ?KeyError
 // point is what leaks the local scalar, so the check cannot be a
 // caller's option.
 pub fn ecdh(secret: SecretKey, peer: PublicKey) -> Result<[u8], KeyError>
-    todo("p256.ecdh")
+    match validate(peer)
+        Some(e) => Err(e)
+        None    =>
+            let fp = p256const.prime()
+            let b = p256mod.to_mont(fp, p256const.curve_b())
+            let q = p256pt.from_affine(fp, p256mod.from_be(peer.x), p256mod.from_be(peer.y))
+            let r = p256pt.scalar_mul(fp, b, p256mod.from_be(secret.d), q)
+            if p256pt.is_infinity(r) == 1
+                // cov: skip — the peer is a validated point of prime order n and d is in 1 to n-1
+                Err(PointAtInfinity)
+            else
+                Ok(p256mod.to_be(p256pt.affine_x(fp, r)))
+
+// The width of a digest ECDSA signs here, in bytes: SHA-256's.
+pub const DIGEST_BYTES = 32
+
+// The width of an ECDSA signature as `r ‖ s`, in bytes.  This is the
+// fixed-width form JWS ES256 (RFC 7518 § 3.4) and WebAuthn's raw form
+// carry, not the DER `SEQUENCE` of two `INTEGER`s.
+pub const SIGNATURE_BYTES = 64
+
+// HMAC-SHA-256 over byte lists.
+fn hmac(key: [u8], msg: [u8]) -> [u8]
+    bytes.to_byte_list(hashing.hmac_sha256(bytes.from_byte_list(key), bytes.from_byte_list(msg),
+        bytes.zeros(hashing.SHA256_DIGEST_BYTES)))
+
+// ECDSA over P-256 with the nonce of RFC 6979, signing a 32-byte digest.
+//
+// The nonce is derived from the private scalar and the digest by the
+// HMAC-DRBG construction of RFC 6979 § 3.2 with HMAC-SHA-256, so there
+// is no entropy to run out of and the same key and digest always give
+// the same signature, which is the property that keeps a repeated
+// nonce from handing the key to an attacker. The signature is `r ‖ s`,
+// 64 big-endian bytes, and `s` is not forced into the lower half of the
+// range.
+//
+// Refuses `BadLength` for a digest that is not `DIGEST_BYTES`. The
+// caller hashes the message; for ES256 that is SHA-256.
+pub fn ecdsa_sign(secret: SecretKey, digest: [u8]) -> Result<[u8], KeyError>
+    if list.len(digest) != 32
+        Err(BadLength(list.len(digest), 32))
+    else
+        let fp = p256const.prime()
+        let fn_ = p256const.order()
+        let b = p256mod.to_mont(fp, p256const.curve_b())
+        let g = p256pt.base(fp)
+        let d = p256mod.from_be(secret.d)
+        // bits2octets(h1): the digest reduced once modulo n.
+        let e = p256mod.reduce_once(fn_, p256mod.from_be(digest))
+        let seed = list.concat(secret.d, p256mod.to_be(e))
+        var k_key: [u8] = zeros(32)
+        var v: [u8] = filled(32, 1)
+        k_key = hmac(k_key, list.concat(list.concat(v, [0 as u8]), seed))
+        v = hmac(k_key, v)
+        k_key = hmac(k_key, list.concat(list.concat(v, [1 as u8]), seed))
+        v = hmac(k_key, v)
+        var out: [u8] = []
+        var done = false
+        while done == false
+            v = hmac(k_key, v)
+            let k = p256mod.from_be(v)
+            var ok = (1 - p256mod.is_zero(k)) & p256mod.less(k, fn_.m)
+            if ok == 1
+                let kg = p256pt.scalar_mul(fp, b, k, g)
+                let r = p256mod.reduce_once(fn_, p256pt.affine_x(fp, kg))
+                let km = p256mod.to_mont(fn_, k)
+                let rm = p256mod.to_mont(fn_, r)
+                let em = p256mod.to_mont(fn_, e)
+                let dm = p256mod.to_mont(fn_, d)
+                let inner = p256mod.add(fn_, em, p256mod.mul(fn_, rm, dm))
+                let s = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.inv(fn_, km), inner))
+                if 1 - p256mod.is_zero(r) == 1 and 1 - p256mod.is_zero(s) == 1
+                    out = list.concat(p256mod.to_be(r), p256mod.to_be(s))
+                    done = true
+            if done == false
+                // cov: skip — a candidate is rejected with probability about 2^-32; no digest and key are known that reach it
+                k_key = hmac(k_key, list.concat(v, [0 as u8]))
+                // cov: skip — the second half of the same rejected-candidate step
+                v = hmac(k_key, v)
+        Ok(out)
+
+// Check an ECDSA signature `r ‖ s` over a 32-byte digest.
+//
+// `Ok(false)` is a signature that does not verify, including an `r` or
+// `s` outside `1 ..= n-1`; `Ok(true)` is one that does. An `Err` is a
+// refusal to check at all: `BadLength` for a digest or signature of the
+// wrong width, and what `validate` says for a public key that is not a
+// point of the curve. A signature with a high `s` verifies as well as
+// one with a low `s`.
+pub fn ecdsa_verify(key: PublicKey, digest: [u8], signature: [u8]) -> Result<Bool, KeyError>
+    if list.len(digest) != 32
+        Err(BadLength(list.len(digest), 32))
+    else if list.len(signature) != 64
+        Err(BadLength(list.len(signature), 64))
+    else
+        match validate(key)
+            Some(e) => Err(e)
+            None    =>
+                let fp = p256const.prime()
+                let fn_ = p256const.order()
+                let b = p256mod.to_mont(fp, p256const.curve_b())
+                var rb: [u8] = list.with_capacity(32)
+                var sb: [u8] = list.with_capacity(32)
+                for i in 0..32
+                    list.push(rb, signature[i])
+                    list.push(sb, signature[32 + i])
+                let r = p256mod.from_be(rb)
+                let s = p256mod.from_be(sb)
+                let range = (1 - p256mod.is_zero(r)) & p256mod.less(r, fn_.m) & (1 - p256mod.is_zero(s)) & p256mod.less(s, fn_.m)
+                if range == 0
+                    Ok(false)
+                else
+                    let e = p256mod.reduce_once(fn_, p256mod.from_be(digest))
+                    let w = p256mod.inv(fn_, p256mod.to_mont(fn_, s))
+                    let u1 = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.to_mont(fn_, e), w))
+                    let u2 = p256mod.from_mont(fn_, p256mod.mul(fn_, p256mod.to_mont(fn_, r), w))
+                    let q = p256pt.from_affine(fp, p256mod.from_be(key.x), p256mod.from_be(key.y))
+                    let sum = p256pt.add(fp, b,
+                        p256pt.scalar_mul(fp, b, u1, p256pt.base(fp)),
+                        p256pt.scalar_mul(fp, b, u2, q))
+                    if p256pt.is_infinity(sum) == 1
+                        Ok(false)
+                    else
+                        let x = p256mod.reduce_once(fn_, p256pt.affine_x(fp, sum))
+                        Ok(p256mod.equal(x, r) == 1)
+
+fn zeros(n: Int) -> [u8]
+    filled(n, 0)
+
+fn filled(n: Int, v: Int) -> [u8]
+    var out: [u8] = list.with_capacity(n)
+    for _i in 0..n
+        list.push(out, v as u8)
+    out

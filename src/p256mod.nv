@@ -1,0 +1,188 @@
+// p256mod.nv — arithmetic modulo an odd 256-bit modulus, in Montgomery
+// form, over ten 28-bit limbs.
+//
+// A number is a list of ten `Int`, least significant limb first, each
+// limb below 2^28. Two moduli use it: the field prime p, for the
+// coordinates of a point, and the group order n, for the scalars of
+// ECDSA.
+//
+// 28 bits is the widest limb for which a product of two limbs, the
+// limb already in the accumulator and a carry still fit a signed
+// 64-bit `Int`: 2^56 + 2^28 + 2^29. The ten limbs hold 280 bits, so
+// R = 2^280 is the Montgomery radix, and a value below 2^256 has room
+// above it for the one carry the additions need.
+//
+// Every function here does the same work for every value of its
+// arguments: a comparison is a borrow, and a choice between two
+// results is a mask, never a branch. Only `inv` branches, and on the
+// bits of the modulus, which is public.
+
+use std.list
+
+// The number of limbs.
+pub const LIMBS = 10
+
+// The width of a limb, in bits.
+pub const LIMB_BITS = 28
+
+// A limb's mask, 2^28 - 1.
+pub const LIMB_MASK = 268435455
+
+// A modulus and the numbers Montgomery multiplication needs from it.
+pub struct Mod
+    // The modulus, as limbs.
+    m: [Int]
+    // `-m^-1 mod 2^28`, the multiplier that clears the low limb.
+    ninv: Int
+    // `R^2 mod m`, which carries a number into Montgomery form.
+    r2: [Int]
+    // `R mod m`, the number 1 in Montgomery form.
+    one: [Int]
+    // `m - 2`, the exponent that inverts by Fermat's little theorem.
+    exp: [Int]
+
+// Ten zero limbs.
+pub fn zero() -> [Int]
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+// The limbs of a 32-byte big-endian number.
+pub fn from_be(b: [u8]) -> [Int]
+    var l = zero()
+    for bit in 0..256
+        let v = (b[31 - bit / 8] as Int >>> (bit % 8)) & 1
+        l[bit / 28] = l[bit / 28] | (v << (bit % 28))
+    l
+
+// The 32 big-endian bytes of a number below 2^256.
+pub fn to_be(a: [Int]) -> [u8]
+    var out: [u8] = list.with_capacity(32)
+    for _i in 0..32
+        list.push(out, 0 as u8)
+    for bit in 0..256
+        let v = (a[bit / 28] >>> (bit % 28)) & 1
+        let at = 31 - bit / 8
+        out[at] = (out[at] as Int | (v << (bit % 8))) as u8
+    out
+
+// `y` when `bit` is 0 and `x` when it is 1, limb by limb, with a mask.
+pub fn select(bit: Int, x: [Int], y: [Int]) -> [Int]
+    let mask = 0 - bit
+    var out = zero()
+    for i in 0..10
+        out[i] = y[i] ^ ((x[i] ^ y[i]) & mask)
+    out
+
+// 1 when `a` is less than `b` as numbers, 0 otherwise. The borrow out
+// of `a - b`.
+pub fn less(a: [Int], b: [Int]) -> Int
+    var borrow = 0
+    for i in 0..10
+        let v = a[i] - b[i] - borrow
+        borrow = (v >>> 63) & 1
+    borrow
+
+// 1 when every limb of `a` is zero.
+pub fn is_zero(a: [Int]) -> Int
+    var acc = 0
+    for i in 0..10
+        acc = acc | a[i]
+    1 - (((acc | (0 - acc)) >>> 63) & 1)
+
+// 1 when `a` and `b` are the same number.
+pub fn equal(a: [Int], b: [Int]) -> Int
+    var acc = 0
+    for i in 0..10
+        acc = acc | (a[i] ^ b[i])
+    1 - (((acc | (0 - acc)) >>> 63) & 1)
+
+// `a - b` as limbs, wrapping modulo 2^280.
+pub fn sub_raw(a: [Int], b: [Int]) -> [Int]
+    var d = zero()
+    var borrow = 0
+    for i in 0..10
+        let v = a[i] - b[i] - borrow
+        d[i] = v & LIMB_MASK
+        borrow = (v >>> 63) & 1
+    d
+
+// `a + b mod m` for `a` and `b` below `m`.
+pub fn add(c: Mod, a: [Int], b: [Int]) -> [Int]
+    var s = zero()
+    var carry = 0
+    for i in 0..10
+        let v = a[i] + b[i] + carry
+        s[i] = v & LIMB_MASK
+        carry = v >>> 28
+    let d = sub_raw(s, c.m)
+    select(less(s, c.m), s, d)
+
+// `a - b mod m` for `a` and `b` below `m`.
+pub fn sub(c: Mod, a: [Int], b: [Int]) -> [Int]
+    let d = sub_raw(a, b)
+    var e = zero()
+    var carry = 0
+    for i in 0..10
+        let v = d[i] + c.m[i] + carry
+        e[i] = v & LIMB_MASK
+        carry = v >>> 28
+    select(less(a, b), e, d)
+
+// The Montgomery product `a * b / R mod m`, for `a` and `b` below `m`.
+//
+// Word by word: add `a[i] * b` into an accumulator, then add the
+// multiple of `m` that clears the low limb and drop that limb. After
+// ten rounds the accumulator is below 2m, and one masked subtraction
+// brings it below m.
+pub fn mul(c: Mod, a: [Int], b: [Int]) -> [Int]
+    var t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..10
+        let ai = a[i]
+        var carry = 0
+        for j in 0..10
+            let s = t[j] + ai * b[j] + carry
+            t[j] = s & LIMB_MASK
+            carry = s >>> 28
+        let top = t[10] + carry
+        t[10] = top & LIMB_MASK
+        t[11] = top >>> 28
+        let q = (t[0] * c.ninv) & LIMB_MASK
+        var carry2 = (t[0] + q * c.m[0]) >>> 28
+        for j in 1..10
+            let s2 = t[j] + q * c.m[j] + carry2
+            t[j - 1] = s2 & LIMB_MASK
+            carry2 = s2 >>> 28
+        let top2 = t[10] + carry2
+        t[9] = top2 & LIMB_MASK
+        t[10] = t[11] + (top2 >>> 28)
+        t[11] = 0
+    var r = zero()
+    for j in 0..10
+        r[j] = t[j]
+    let d = sub_raw(r, c.m)
+    // Take the difference when the accumulator overflowed the ten limbs
+    // or when it is not below m.
+    let keep = less(r, c.m) & (1 - t[10])
+    select(keep, r, d)
+
+// A number below `m` carried into Montgomery form.
+pub fn to_mont(c: Mod, a: [Int]) -> [Int]
+    mul(c, a, c.r2)
+
+// A Montgomery-form number carried back to plain limbs.
+pub fn from_mont(c: Mod, a: [Int]) -> [Int]
+    mul(c, a, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+
+// `a^-1`, in Montgomery form, by `a^(m-2)`. The inverse of zero is zero.
+pub fn inv(c: Mod, a: [Int]) -> [Int]
+    var r = list.clone(c.one)
+    var bit = 279
+    while bit >= 0
+        r = mul(c, r, r)
+        if ((c.exp[bit / 28] >>> (bit % 28)) & 1) == 1
+            r = mul(c, r, a)
+        bit = bit - 1
+    r
+
+// `a` brought below `m` by one subtraction, for `a` below `2m`.
+pub fn reduce_once(c: Mod, a: [Int]) -> [Int]
+    select(less(a, c.m), a, sub_raw(a, c.m))

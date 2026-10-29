@@ -1,38 +1,30 @@
 # p256-nv
 
-**Status: NOT IMPLEMENTED — interface only.**
-
-Every public function below is published with its signature and its
-effect row, and every body is `todo()`.  Installing this package works;
-calling it panics with `not implemented`.
-
 ## What this is
 
 The NIST P-256 curve — secp256r1, prime256v1 — as much of it as
 Bluetooth LE Secure Connections needs: a key pair from random bytes the
 caller supplies, ECDH down to the shared X coordinate, and the
 public-key validation that stands between a pairing peripheral and the
-invalid-curve attack.
+invalid-curve attack.  It also signs and verifies ECDSA over the curve,
+with the nonce of RFC 6979, because JWT's ES256 and WebAuthn need that and
+nothing else on the grid offers it.
 
 It is deliberately not a general elliptic-curve library.  There is no
-ECDSA here, no other curve, and no SEC1 point compression.  A package
-that has one job and no dependencies is one a firmware author can read
-in an afternoon, and BLE pairing is that job.
+other curve and no SEC1 point compression, and ECDSA signs a 32-byte
+digest the caller has computed.  A package that has one job and one
+dependency, for the HMAC of the nonce, is one a firmware author can read
+in an afternoon.
 
 ## Adding it, and checking it
 
 ```bash
 novo pkg add p256-nv        # into your novo.toml
 novo pkg build              # type- and effect-check the package
-novo test tests/p256_tests.nv
+novo test tests --isolate   # one verdict per test
 ```
 
-`novo test` is red today and that is the point of the release: every
-assertion below the first constant fails with `not implemented:
-p256.<fn>`, which is what an interface package looks like from the
-outside.  They turn green one at a time as bodies land.
-
-## The one example that will work
+## Example
 
 ```novo
 use p256
@@ -54,6 +46,18 @@ fn pair(entropy: [u8], peer_x: [u8], peer_y: [u8]) -> ?[u8]
 `dh` is the 32-byte DHKey that Core Vol 3 Part H § 2.3.5.6.1 hands to
 f5.  f5 itself lives in [smp-nv](../smp-nv), for the reason below.
 
+Signing and verifying take a digest, so the hash is the caller's choice
+of hash and the package never sees the message:
+
+```novo
+use p256
+
+fn sign_digest(sk: SecretKey, digest: [u8]) -> ?[u8]
+    match p256.ecdsa_sign(sk, digest)
+        Err(_)  => None
+        Ok(sig) => Some(sig)    // 64 bytes, r then s, big-endian
+```
+
 ## The layer, and why
 
 `core`.  Every function is arithmetic over bytes the caller already
@@ -64,15 +68,17 @@ host; so `key_pair_from_random` takes the bytes as an argument and this
 package's whole surface stays `[]`.  That is what lets the same code run
 on a peripheral's pairing path with no operating system under it.
 
-`tests/embedded_probe.nv` is the claim in a form that either builds or
-does not.  **It does not build today.**  The `Error` trait is not in the
-prelude at `@tier(embedded)`, so `Result<T, KeyError>` cannot be spelled
-for a device at all — and neither can `Result<T, Str>`, which the
-compiler's own hint recommends.  That is an open toolchain defect
-(`result-is-unusable-at-tier-embedded-no-error-trait`), not a property
-of this package, and the signatures below keep the `Result` rather than
-retreating to `?T`: a package whose refusals carry no reason would be
-routing around the defect instead of recording it.
+The public functions take and return byte lists, which the embedded tier
+does not admit, so the registry lists no embedded tier for `p256`.  Hosts
+and firmware on a system tier use it as is.
+
+**Timing.**  The arithmetic is written so that its work does not depend on
+a secret: every field operation is a fixed sequence of limb operations
+with masks in place of branches, the point formulas are the complete ones
+(no case is branched on), and the scalar multiplication runs 256 rounds
+of one doubling and one addition whatever the scalar.  Nothing here has
+been measured on a device for leaks of the kind a power trace shows; the
+claim is about the control flow and the memory accesses of the source.
 
 ## The load-bearing interface
 
@@ -113,7 +119,7 @@ where its specification is**:
   Bluetooth's.
 - **p256-nv** takes the curve (FIPS 186-4 D.1.2.3).  Also not
   Bluetooth's: the same arithmetic serves TLS and JWT ES256, which is
-  why the interfaces grid has `jwt-nv` depending on this package too.
+  why `jwt-nv` depends on this package too.
 - **smp-nv** takes f4, f5, f6, g2, h6, h7, c1, s1 and ah.  Every one of
   them is defined in Core Vol 3 Part H § 2.2 and used by nothing outside
   Bluetooth pairing.  They are AES-CMAC compositions with
@@ -125,34 +131,38 @@ The dividing question is not "is it cryptography" — all of it is — but
 "would a reader who has never opened the Bluetooth Core Specification
 have any use for this function".  For AES-CMAC, yes.  For `f5`, no.
 
-## The reference implementation
+## How it is checked
 
-`crypto-ble-ecc`'s `prims/p256.nv`, ported into this package's shape,
-with RustCrypto's `p256` crate as the second opinion and FIPS 186-4
-D.1.2.3 / RFC 6090 as the source of the test vectors.
+Every expected value comes from OpenSSL (through the Python
+`cryptography` package), except the deterministic ECDSA signatures.
+Those come from a transcription of RFC 6979 that the generator first
+checks against the two signatures RFC 6979 appendix A.2.5 publishes for
+P-256 with SHA-256 (`sample` and `test`) and against OpenSSL's verifier.
+The integer reference of the point formulas, in
+`tests/generate/reference.py`, is checked against OpenSSL's public key
+for every scalar before the scalar is written down. The numbers in
+`src/p256const.nv` are checked against the curve OpenSSL reports by
+`tests/generate/consts.py`.
 
-**Read this before implementing.**  The reference is a *field
-arithmetic* layer and nothing above it: `fp_add`, `fp_sub`, `fp_mul`,
-`fp_sqr`, `fp_inv` and Solinas reduction, verified against the curve
-equation and the λ-derivation identity.  It has **no point operations at
-all** — `jp_double`, `jp_add`, `jp_scalar_mul` and `jp_to_affine` are a
-TODO block in that file, and its own note records that an earlier
-attempt produced 2·G coordinates that did not match RFC 6090 while every
-field-arithmetic check passed.  So every function in this interface is
-above the line the reference reaches, and the implementation lane
-inherits a known-open bug rather than a working port.  Budget for it.
+- `tests/p256_reference_tests.nv` holds 40 key pairs (the scalars 1, 2, 3,
+  n-1, n-2, 2^255, 2^128, 2^32-1 and (n-1)/2, and 31 random ones), 32 ECDH
+  results, 20 validation verdicts, 57 deterministic signatures (including
+  digests at n-1, n, n+1 and 2^256-1) and 145 verification verdicts on
+  signatures made by OpenSSL with its own nonce, their high-`s` twins, and
+  tampered copies.
+- `tests/p256mod_tests.nv` holds the Montgomery arithmetic modulo p and
+  modulo n against Python integers.
+- `tests/p256_api_tests.nv` holds the refusals, the copies, the messages,
+  and the one signature whose verification sum is the point at infinity.
+
+`novo publish --dry-run` measures coverage of `src/`; four regions are
+excused with a reason where they sit in `src/p256.nv`: the two
+`PointAtInfinity` returns that a validated point and an in-range scalar
+cannot reach, and the retry of a rejected RFC 6979 candidate, which
+happens about once in 2^32 signatures.
 
 ## Status
 
-| item | implemented |
-| --- | --- |
-| `p256.SCALAR_BYTES`, `.COORDINATE_BYTES`, `.PUBLIC_KEY_BYTES`, `.DHKEY_BYTES` | yes — they are constants |
-| `p256.secret_key_from_bytes` | no |
-| `p256.public_key_from_bytes` | no |
-| `p256.public_key_bytes` | no |
-| `p256.secret_key_bytes` | no |
-| `p256.key_pair_from_secret` | no |
-| `p256.key_pair_from_random` | no |
-| `p256.validate` | no |
-| `p256.ecdh` | no |
-| `p256.KeyError.message` | no |
+Implemented, `experimental`.  Every function in the interface has a body,
+and `ecdsa_sign` and `ecdsa_verify` are new in 0.1.0.
+

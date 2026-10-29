@@ -1,0 +1,76 @@
+// p256const.nv — the numbers of the curve, as ten 28-bit limbs each,
+// least significant first.
+//
+// Every value was produced by `tests/generate/consts.py` from the
+// decimal and hexadecimal constants of FIPS 186-4 D.1.2.3 and checked
+// there against OpenSSL's curve parameters: the prime, the group order,
+// the coefficient b and the base point. The Montgomery constants are
+// derived from the moduli: `ninv = -m^-1 mod 2^28`, `r2 = 2^560 mod m`,
+// `one = 2^280 mod m`, and `exp = m - 2`, the exponent that inverts by
+// Fermat's little theorem.
+
+use p256mod
+
+// The field GF(p), p = 2^256 - 2^224 + 2^192 + 2^96 - 1.
+pub fn prime() -> Mod
+    Mod { m: [268435455, 268435455, 268435455, 4095, 0, 0, 16777216, 0, 268435455, 15],
+          ninv: 1,
+          r2: [327680, 3145728, 0, 0, 268435450, 268435391, 268435199, 268414975, 196607, 0],
+          one: [16777216, 0, 0, 0, 268435200, 268435455, 268435455, 267386879, 16777215, 0],
+          exp: [268435453, 268435455, 268435455, 4095, 0, 0, 16777216, 0, 268435455, 15] }
+
+// The group of points: its order n, a prime. Cofactor 1.
+pub fn order() -> Mod
+    Mod { m: [207824209, 194817071, 127829235, 262855281, 268418278, 268435455, 16777215, 0, 268435455, 15],
+          ninv: 234929231,
+          r2: [263416102,
+        133939788,
+        57309930,
+        168459142,
+        30493014,
+        151481013,
+        32266593,
+        139083019,
+        62200862,
+        8],
+          one: [251658240, 3788202, 205927741, 243668912, 151343704, 1073, 0, 267386880, 16777215, 0],
+          exp: [207824207, 194817071, 127829235, 262855281, 268418278, 268435455, 16777215, 0, 268435455, 15] }
+
+// The coefficient b of y^2 = x^3 - 3x + b, as plain limbs.
+pub fn curve_b() -> [Int]
+    [131227723,
+        216253410,
+        61929019,
+        7015621,
+        113009949,
+        89614728,
+        129231805,
+        178497854,
+        180762072,
+        5]
+
+// The x coordinate of the base point G, as plain limbs.
+pub fn base_x() -> [Int]
+    [144229014,
+        169055325,
+        187932916,
+        131601118,
+        15890179,
+        240532036,
+        133741798,
+        236110884,
+        186110450,
+        6]
+
+// The y coordinate of the base point G, as plain limbs.
+pub fn base_y() -> [Int]
+    [129978869,
+        191104643,
+        22990539,
+        53835443,
+        236334030,
+        78102777,
+        193914859,
+        266446841,
+        266552034,
+        4]

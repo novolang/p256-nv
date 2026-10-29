@@ -1,0 +1,92 @@
+// p256mod_tests.nv — the Montgomery arithmetic against Python integers.
+//
+// Each table row is `a, b, a + b, a - b, a * b, a^-1` modulo p or n, as
+// 32-byte big-endian hex, produced by `tests/generate/gen_mod.py` from
+// Python's own big integers. The inputs include 0, 1, 2, m - 1, m - 2,
+// half the modulus and powers of two, and 22 random values. The inverse
+// of zero is zero.
+//
+// Run with `--isolate` for one verdict per `@test`.
+
+use std.test
+use std.list
+use p256mod
+use p256const
+
+fn nibble(c: Int) -> Int
+    if c >= 48 and c <= 57
+        c - 48
+    else if c >= 97 and c <= 102
+        c - 97 + 10
+    else
+        0
+
+fn hx(s: Str) -> [u8]
+    var out: [u8] = []
+    for i in 0..str.len(s) / 2
+        let hi = nibble(str.byte_at_or(s, i * 2, 0))
+        let lo = nibble(str.byte_at_or(s, i * 2 + 1, 0))
+        out = list.append(out, [(hi * 16 + lo) as u8])
+    out
+
+fn digit(v: Int) -> Str
+    if v < 10
+        str.from_int(v)
+    else
+        list.get(["a", "b", "c", "d", "e", "f"], v - 10)
+
+fn hex_of(b: [u8]) -> Str
+    var out = ""
+    for x in b
+        let v = x as Int
+        out = out + digit(v / 16) + digit(v % 16)
+    out
+
+fn plain(c: Mod, a: [Int]) -> Str
+    hex_of(p256mod.to_be(p256mod.from_mont(c, a)))
+
+fn check(c: Mod, t: [Str])
+    let n = list.len(t) / 6
+    for r in 0..n
+        let a = p256mod.from_be(hx(t[6 * r]))
+        let b = p256mod.from_be(hx(t[6 * r + 1]))
+        let am = p256mod.to_mont(c, a)
+        let bm = p256mod.to_mont(c, b)
+        test.assert_eq_str(plain(c, p256mod.add(c, am, bm)), t[6 * r + 2])
+        test.assert_eq_str(plain(c, p256mod.sub(c, am, bm)), t[6 * r + 3])
+        test.assert_eq_str(plain(c, p256mod.mul(c, am, bm)), t[6 * r + 4])
+        test.assert_eq_str(plain(c, p256mod.inv(c, am)), t[6 * r + 5])
+        test.assert_eq_str(hex_of(p256mod.to_be(a)), t[6 * r])
+
+@test
+fn test_arithmetic_modulo_the_field_prime() [io]
+    test.case("add, sub, mul and inv modulo p")
+    check(p256const.prime(), prime_table())
+
+@test
+fn test_arithmetic_modulo_the_group_order() [io]
+    test.case("add, sub, mul and inv modulo n")
+    check(p256const.order(), order_table())
+
+@test
+fn test_comparisons_and_selection() [io]
+    let one = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let two = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    test.case("less is a borrow")
+    test.assert_eq(p256mod.less(one, two), 1)
+    test.assert_eq(p256mod.less(two, one), 0)
+    test.assert_eq(p256mod.less(one, one), 0)
+    test.case("is_zero and equal")
+    test.assert_eq(p256mod.is_zero(p256mod.zero()), 1)
+    test.assert_eq(p256mod.is_zero(one), 0)
+    test.assert_eq(p256mod.equal(one, one), 1)
+    test.assert_eq(p256mod.equal(one, two), 0)
+    test.case("select takes the first for 1 and the second for 0")
+    test.assert_eq(p256mod.select(1, one, two)[0], 1)
+    test.assert_eq(p256mod.select(0, one, two)[0], 2)
+    test.case("reduce_once brings a value in [n, 2n) below n and leaves a smaller one")
+    let n = p256const.order()
+    var over = list.clone(n.m)
+    over[0] = over[0] + 5
+    test.assert_eq(p256mod.reduce_once(n, over)[0], 5)
+    test.assert_eq(p256mod.reduce_once(n, one)[0], 1)
