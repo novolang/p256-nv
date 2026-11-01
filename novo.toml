@@ -25,4 +25,5 @@ novo        = ">= 0.22.0"
 [dependencies]
 # crypto-nv supplies HMAC-SHA-256, which RFC 6979 derives the ECDSA
 # nonce with. ECDH and key generation use no hash.
-crypto-nv = "^0.1"
+# TEMP path: flip to ^0.1.8 when crypto-nv 0.1.8 is published
+crypto-nv = { path = "../../novo/orbit/crypto-nv" }
