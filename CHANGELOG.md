@@ -27,7 +27,10 @@ and the toolchain floor is `novo >= 0.22.0`.
 - `src/p256mod.nv`, `src/p256pt.nv` and `src/p256const.nv`: the
   arithmetic and the curve's numbers. Not part of the interface.
 - Tests against OpenSSL, RFC 6979 appendix A.2.5 and Python integers,
-  with the generators in `tests/generate/`.
+  with the generators in `tests/generate/`, and against the 262 valid
+  and invalid cases of Project Wycheproof's
+  `ecdsa_secp256r1_sha256_p1363_test.json`
+  (`tests/p256_wycheproof_tests.nv`, `tests/generate/gen_wycheproof.py`).
 
 ### Changed
 
